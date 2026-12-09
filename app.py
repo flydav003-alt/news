@@ -1793,7 +1793,7 @@ def social_hot_html(sc: dict) -> str:
     return f'<div class="sec">🔥 升溫中 <span class="fn-reco-chips">微博新上榜或熱度快速成長</span></div><div>{chips}</div>'
 
 
-def bili_cards(sc: dict, key: str, n=20) -> str:
+def bili_cards(sc: dict, key: str, n=10) -> str:
     """B站影片卡片（key：bp＝綜合熱門、br＝排行榜）。標題／UP 主是簡體 → 轉繁體；熱度條＝播放數相對最高者。"""
     rows = (sc.get(key) or [])[:n]
     if not rows:
