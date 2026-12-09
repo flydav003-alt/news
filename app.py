@@ -1790,20 +1790,51 @@ def social_hot_html(sc: dict) -> str:
     return f'<div class="sec">🔥 升溫中 <span class="fn-reco-chips">微博新上榜或熱度快速成長</span></div><div>{chips}</div>'
 
 
+def bili_cards(sc: dict, key: str, n=20) -> str:
+    """B站影片卡片（key：bp＝綜合熱門、br＝排行榜）。標題／UP 主是簡體 → 轉繁體；熱度條＝播放數相對最高者。"""
+    rows = (sc.get(key) or [])[:n]
+    if not rows:
+        return _empty_msg(sc, key)
+    mx = max(int(p.get("n") or 0) for p in rows) or 1
+    out = ""
+    for i, p in enumerate(rows, 1):
+        v = int(p.get("n") or 0)
+        ratio = v / mx
+        w = max(6.0, ratio ** 0.6 * 100) if v else 0
+        lvl = "" if ratio >= 0.66 else (" h2" if ratio >= 0.33 else " h3")
+        heat = (f'<div class="sc-h"><span class="sc-bar{lvl}"><i style="width:{w:.0f}%"></i></span>'
+                f'<span class="sc-n">▶ {_fmt_n(v)} 播放</span></div>') if v else ""
+        bd = ""
+        if p.get("rc"):
+            bd += f'<span class="bd bd-b">{esc(_s2t(p["rc"]))}</span>'
+        if p.get("new"):
+            bd += '<span class="bd bd-g">🆕 新進榜</span>'
+        pr = int(p.get("pr") or 0)
+        if pr > 0 and pr - i >= 3:
+            bd += f'<span class="bd bd-b">▲ 升 {pr - i} 名</span>'
+        if p.get("g"):
+            bd += f'<span class="bd bd-n">{esc(_s2t(p["g"]))}</span>'
+        meta = " · ".join(x for x in (
+            f'<span>UP {esc(_s2t(p["a"]))}</span>' if p.get("a") else "",
+            f'<span>👍 {_fmt_n(p.get("l"))}</span>' if p.get("l") else "",
+            f'<span>💬 {_fmt_n(p.get("d"))} 彈幕</span>' if p.get("d") else "",
+            f'<span>{esc(rel_epoch(p["p"]))}發布</span>' if p.get("p") else "") if x)
+        out += _sc_card(i, _s2t(p["t"]), p["u"], heat_html=heat, badges=bd, meta=meta,
+                        img=p.get("i", ""), medal=True)
+    return out
+
+
 def social_html(sc: dict) -> tuple:
-    """回傳 (左欄 html, 右欄 html)：左＝微博（大陸），右＝Reddit（美國）。手機上欄位會直向堆疊，微博在上、Reddit 在下。"""
+    """回傳 (左欄 html, 右欄 html)：左＝微博（大陸），右＝B站（綜合熱門＋排行榜）。手機上欄位會直向堆疊，微博在上、B站在下。"""
     left = ('<div class="sec" data-sn="weibo">🇨🇳 微博熱搜（大陸）</div>'
             + (_stale_note(sc.get("weibo_at", "")) if sc.get("weibo_stale") and sc.get("weibo") else "")
             + weibo_cards(sc))
-    right = ('<div class="sec" data-sn="reddit">💬 Lemmy 熱門（Reddit 式論壇）</div>'
-             + (_stale_note(sc.get("lm_at", "")) if sc.get("lm_stale") and sc.get("lm") else "")
-             + lm_cards(sc)
-             + '<div class="sec">🐘 Mastodon 熱門貼文</div>'
-             + (_stale_note(sc.get("md_at", "")) if sc.get("md_stale") and sc.get("md") else "")
-             + md_cards(sc))
-    rd = sc.get("reddit") or {}
-    if any(s not in set(sc.get("reddit_stale") or []) for s in rd):      # Reddit 有任何一個板是這次真的抓到才顯示
-        right += '<div class="sec">👽 Reddit（美國）</div>' + reddit_cards(sc)
+    right = ('<div class="sec" data-sn="bili">📺 B站 綜合熱門</div>'
+             + (_stale_note(sc.get("bp_at", "")) if sc.get("bp_stale") and sc.get("bp") else "")
+             + bili_cards(sc, "bp")
+             + '<div class="sec">🏆 B站 排行榜（全站）</div>'
+             + (_stale_note(sc.get("br_at", "")) if sc.get("br_stale") and sc.get("br") else "")
+             + bili_cards(sc, "br"))
     return left, right
 
 
@@ -1896,37 +1927,29 @@ def _ptt_all() -> dict:
     return {"posts": posts, "errors": errs, "at": datetime.now(TZ_TW).strftime("%H:%M")}
 
 
-def _tr_all(key: str, fn_name: str, prev_rows: list):
+def _bili_live(fn_name: str, prev_rows: list):
     rows = getattr(_ex, fn_name)()          # 在執行緒裡取屬性：extras.py 沒換成新版時，錯誤會顯示在畫面上而不是整頁崩潰
     if rows:
-        _ex.translate_reddit({key: rows}, {key: prev_rows or []})
+        _ex.bili_trends(rows, prev_rows or [])
     return rows
 
 
-LIVE_DEADLINE = 30     # 三個來源合起來最多等幾秒
-
-
-def _reddit_all(prev_rd: dict):
-    red, errs = _ex.fetch_reddit()
-    _ex.reddit_trends(red, prev_rd)
-    _ex.translate_reddit(red, prev_rd)
-    return red, errs
+LIVE_DEADLINE = 30     # 四個來源合起來最多等幾秒
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def fetch_live_bundle(_prev_wb, _prev_rd, _prev_lm=None, _prev_md=None) -> dict:
-    """PTT、微博、Reddit 三個同時抓（平行，總時間約等於最慢的那個），快取 5 分鐘。
-    _prev_wb / _prev_rd 是 extras.json 裡上一輪的資料，用來算「新上榜／名次躍升」（底線開頭＝不參與快取鍵）。
-    任何一個失敗都不影響其他：微博失敗回 None、Reddit 失敗的板不在結果裡，畫面會退回 extras.json 的舊資料。"""
+def fetch_live_bundle(_prev_wb, _prev_bp=None, _prev_br=None) -> dict:
+    """PTT、微博、B站熱門、B站排行榜 同時抓（平行，總時間約等於最慢的那個），快取 5 分鐘。
+    _prev_* 是 extras.json 裡上一輪的資料，用來算「新上榜／名次躍升」（底線開頭＝不參與快取鍵）。
+    任何一個失敗都不影響其他：失敗的回 None，畫面會退回 extras.json 的舊資料。"""
     empty_ptt = {"posts": [], "errors": ["PTT 抓取例外"], "at": datetime.now(TZ_TW).strftime("%H:%M")}
-    # 不用 with：with 結束時會等所有執行緒跑完，Reddit 卡住就會拖住整個頁面（所有分頁共用同一次重跑）。
+    # 不用 with：with 結束時會等所有執行緒跑完，某個來源卡住就會拖住整個頁面（所有分頁共用同一次重跑）。
     # 這裡整體最多等 LIVE_DEADLINE 秒，超過的來源當作失敗、畫面沿用 extras.json 的舊資料，背景執行緒自己收尾。
-    ex = ThreadPoolExecutor(max_workers=5)
+    ex = ThreadPoolExecutor(max_workers=4)
     jobs = (("ptt", lambda: _ptt_all(), empty_ptt),
             ("weibo", lambda: _ex.fetch_weibo(), None),
-            ("reddit", lambda: _reddit_all(_prev_rd or {}), ({}, [])),
-            ("lm", lambda: _tr_all("lm", "fetch_lemmy", _prev_lm), None),
-            ("md", lambda: _tr_all("md", "fetch_mastodon", _prev_md), None))
+            ("bp", lambda: _bili_live("fetch_bili_popular", _prev_bp), None),
+            ("br", lambda: _bili_live("fetch_bili_rank", _prev_br), None))
     futs = [(k, ex.submit(fn), d) for k, fn, d in jobs]
     t_end = time.time() + LIVE_DEADLINE
     res, errmap = {}, {}
@@ -1938,13 +1961,13 @@ def fetch_live_bundle(_prev_wb, _prev_rd, _prev_lm=None, _prev_md=None) -> dict:
             errmap[k] = f"{type(e).__name__}: {e}" if str(e) else "逾時"
             logging.getLogger("live").warning(f"即時抓取 {k} 失敗：{errmap[k]}")
         else:
-            if res[k] is None and k in ("weibo", "lm", "md"):
+            if res[k] is None and k in ("weibo", "bp", "br"):
                 errmap[k] = "請求失敗或回傳格式不符（詳見 Streamlit 後台 log）"
     ex.shutdown(wait=False)
-    ptt, wb, (red, rerr), lm, md = res["ptt"], res["weibo"], res["reddit"], res["lm"], res["md"]
+    ptt, wb, bp, br = res["ptt"], res["weibo"], res["bp"], res["br"]
     if wb:
         wb = _ex.add_trends(wb, _prev_wb or [], int(time.time()))
-    return {"ptt": ptt, "weibo": wb, "reddit": red, "reddit_err": rerr, "lm": lm, "md": md, "err": errmap,
+    return {"ptt": ptt, "weibo": wb, "bp": bp, "br": br, "err": errmap,
             "at": datetime.now(TZ_TW).strftime("%H:%M")}
 
 
@@ -2279,7 +2302,7 @@ with tab_soc:
     # 快速跳轉列：往下捲離開畫面後，JS 會在分頁列下方顯示同樣的固定列（見 _READ_JS 的 snav）
     st.markdown('<div class="fn-snav"><span class="sn-b" data-snav="ptt">🇹🇼 PTT</span>'
                 '<span class="sn-b" data-snav="weibo">🇨🇳 微博</span>'
-                '<span class="sn-b" data-snav="reddit">💬 國際</span></div>', unsafe_allow_html=True)
+                '<span class="sn-b" data-snav="bili">📺 B站</span></div>', unsafe_allow_html=True)
 
     # ── PTT（台灣）：Streamlit 即時抓，快取 30 分鐘 ──
     st.markdown('<div class="sec" data-sn="ptt">🇹🇼 PTT 熱門（台灣）</div>', unsafe_allow_html=True)
@@ -2291,14 +2314,13 @@ with tab_soc:
         _pb = st.radio("分類", ["全部"] + PTT_CATS, horizontal=True, key="ptt_board",
                        label_visibility="collapsed")
     with _pc2:
-        if st.button("🔄 全部重新抓取", key="soc_refresh", help="PTT／微博／Reddit 一起重抓"):
+        if st.button("🔄 全部重新抓取", key="soc_refresh", help="PTT／微博／B站 一起重抓"):
             fetch_live_bundle.clear()
             load_remote_json.clear()
     _prev_soc = EXTRAS.get("social") or {}
-    with st.spinner("抓取 PTT／微博／Reddit 中…"):
+    with st.spinner("抓取 PTT／微博／B站 中…"):
         _live = fetch_live_bundle(_prev_soc.get("weibo") or [],
-                                  _prev_soc.get("reddit") if isinstance(_prev_soc.get("reddit"), dict) else {},
-                                  _prev_soc.get("lm") or [], _prev_soc.get("md") or [])
+                                  _prev_soc.get("bp") or [], _prev_soc.get("br") or [])
     _ptt = _live["ptt"]
     _pp = sorted([x for x in _ptt["posts"] if _pb == "全部" or x.get("c") == _pb],
                  key=lambda x: x["n"] if _psort == "推文數" else x["h"], reverse=True)
@@ -2318,18 +2340,11 @@ with tab_soc:
     _nowiso = datetime.now(TZ_TW).isoformat(timespec="seconds")
     if _live.get("weibo"):
         _sc.update(weibo=_live["weibo"], weibo_at=_nowiso, weibo_stale=False)
-    for _k in ("lm", "md"):
+    for _k in ("bp", "br"):
         if _live.get(_k):
             _sc.update({_k: _live[_k], _k + "_at": _nowiso, _k + "_stale": False})
     _sc["live_err"] = _live.get("err") or {}
-    _rd = dict(_sc.get("reddit") or {})
-    _rat = dict(_sc.get("reddit_at") or {})
-    _stl = set(_sc.get("reddit_stale") or [])
-    for _s, _lst in (_live.get("reddit") or {}).items():
-        _rd[_s], _rat[_s] = _lst, _nowiso
-        _stl.discard(_s)
-    _sc.update(reddit=_rd, reddit_at=_rat, reddit_stale=sorted(_stl))
-    if not _sc.get("weibo") and not _rd and not _sc.get("lm") and not _sc.get("md"):
+    if not _sc.get("weibo") and not _sc.get("bp") and not _sc.get("br"):
         st.markdown(f'<div class="empty">💬 {_NO_EXTRAS}</div>', unsafe_allow_html=True)
     else:
         _l, _r = social_html(_sc)
@@ -2878,7 +2893,7 @@ _READ_JS = """
   function snavInit(){
     var old = D.getElementById('fn-snav-fix'); if (old) old.remove();
     snBar = D.createElement('div'); snBar.id = 'fn-snav-fix';
-    snBar.innerHTML = '<span class="sn-b" data-snav="ptt">🇹🇼 PTT</span><span class="sn-b" data-snav="weibo">🇨🇳 微博</span><span class="sn-b" data-snav="reddit">💬 國際</span>';
+    snBar.innerHTML = '<span class="sn-b" data-snav="ptt">🇹🇼 PTT</span><span class="sn-b" data-snav="weibo">🇨🇳 微博</span><span class="sn-b" data-snav="bili">📺 B站</span>';
     D.body.appendChild(snBar);
   }
   function snavUpdate(){
@@ -2891,11 +2906,11 @@ _READ_JS = """
     snBar.style.display = 'flex';
     snBar.style.top = tr.bottom + 'px'; snBar.style.left = tr.left + 'px'; snBar.style.width = tr.width + 'px';
     var line = tr.bottom + snBar.offsetHeight + 60, cur = 'ptt', tops = {};
-    ['ptt', 'weibo', 'reddit'].forEach(function(k){
+    ['ptt', 'weibo', 'bili'].forEach(function(k){
       var a = D.querySelector('[data-sn="' + k + '"]');
       if (a && snVis(a)) { tops[k] = a.getBoundingClientRect().top; if (tops[k] <= line) cur = k; }
     });
-    if (cur === 'reddit' && tops.weibo !== undefined && Math.abs(tops.weibo - tops.reddit) < 10) cur = (snPick === 'reddit') ? 'reddit' : 'weibo';   // 電腦版微博／Reddit 並排
+    if (cur === 'bili' && tops.weibo !== undefined && Math.abs(tops.weibo - tops.bili) < 10) cur = (snPick === 'bili') ? 'bili' : 'weibo';   // 電腦版微博／B站並排
     snBar.querySelectorAll('.sn-b').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-snav') === cur); });
   }
   function onSnScroll(){ if (snRaf) return; snRaf = P.requestAnimationFrame(function(){ snRaf = 0; snavUpdate(); }); }
