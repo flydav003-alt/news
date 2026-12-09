@@ -52,6 +52,9 @@ for _k in ("PROXY_URL", "PROXY_KEY", "GROQ_API_KEY"):
     if _v:
         os.environ.setdefault(_k, _v)
 import extras as _ex
+if not hasattr(_ex, "fetch_bili_popular"):     # 長駐的 Streamlit 程序還留著舊版 extras 模組 → 重新載入（檔案本身若還是舊的，這裡救不了，要換檔）
+    import importlib
+    _ex = importlib.reload(_ex)
 
 
 def _h(s: str) -> str:
