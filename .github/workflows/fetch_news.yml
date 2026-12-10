@@ -1,75 +1,104 @@
-name: fetch-news
+name: monthly-pick
 
 on:
   schedule:
-    # GitHub 的排程是「盡力而為」：整點（:00）最塞，常延遲數十分鐘甚至整次被跳過。
-    # 所以 ① 避開 :00 / :15 / :30 / :45 這些大家愛用的整數分鐘，改用 :47；② 3小時一次。
-    # 每 3 小時一次，固定在第 47 分執行（UTC 時區）
-    - cron: "47 */3 * * *"
-  workflow_dispatch:      # 允許手動按「Run workflow」測試
+    # 台灣時間 16:21（UTC 08:21，刻意避開整點與半點，GitHub 整點排隊較久）兩組排程：
+    # 1) 每月 11~14 日：當月月報還沒出就出完整月報（11 日當天出；若 11 日是週末，訊號日要等到下個交易日，後面幾天會自動補上）
+    - cron: "21 8 11-14 * *"
+    # 2) 每個交易日（週一到週五）收盤後：只更新股價、燈號與策略模擬倉位（數分鐘）
+    - cron: "21 8 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "強制重做完整月報（會覆蓋本月紀錄）(true/false)"
+        default: "false"
+      pool_review:
+        description: "立刻做一次股池檢查（建議新增／剔除報告）(true/false)"
+        default: "false"
 
 permissions:
-  contents: write         # 要把 news.json 推回 data 分支
+  contents: write
+  issues: write
 
 concurrency:
-  group: fetch-news
+  group: monthly-pick
   cancel-in-progress: false
 
 jobs:
-  fetch:
+  run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 350
     steps:
-      - name: 取出程式碼（main）
-        uses: actions/checkout@v4
-
-      - name: 取出 data 分支（沒有的話會是空資料夾）
-        run: |
-          mkdir -p data_out
-          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
-            git fetch origin data
-            # 逐一取出：其中一個檔案還不存在（例如第一次跑）不會連累其他檔案
-            for f in news.json extras.json health.json; do
-              git --work-tree=data_out checkout origin/data -- "$f" || true
-            done
-            git reset -q
-          fi
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements-actions.txt
-
-      - name: 安裝套件
-        run: pip install -r requirements-actions.txt
-
-      - name: 抓新聞 → AI 分析 → 翻譯 → 輸出 news.json
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Run weekly (light) or monthly (full)
         env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GROQ_API_KEY_2: ${{ secrets.GROQ_API_KEY_2 }}   # 第二個帳號的金鑰；沒設定也沒關係
-          MAX_AI: "20"             # 每次的名額（頻率減半，所以每次加倍，整天總量與以前相近）；其中 4 個留給 AI 專區技術摘要
-          AI_TECH_SLOTS: "4"
-          AI_SKIP_HOURS_TW: "0,2,4,6"   # 台灣這幾點的執行跳過 AI 分析（只做關鍵字分析＋翻譯）
-        run: python scheduler.py data_out/news.json
-
-      - name: 籌碼 / 行事曆 / 社群 → extras.json（失敗也不影響新聞）
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: |
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --force
+          else
+            python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
+          fi
+      - name: Pool review (Jan/Jul, or on demand)
         continue-on-error: true
         env:
-          PROXY_URL: ${{ secrets.PROXY_URL }}                          # Cloudflare Worker 網址（繞過 PTT / 微博 / Reddit / BLS 擋雲端 IP）
-          PROXY_KEY: ${{ secrets.PROXY_KEY }}                          # Worker 的通關密碼
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}                    # Reddit 標題翻成中文用（跟新聞翻譯同一把）
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}                    # 選填：非農 / CPI 日期更穩（沒有就改抓 BLS 官網）
-          EXTRAS_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}   # 手動按 Run workflow 時強制全部重抓
-        run: python extras.py data_out/extras.json
-
-      - name: 推到 data 分支（只保留 1 個 commit，不會讓 repo 變肥）
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd data_out
-          git init -q -b data
-          git config user.name "news-bot"
-          git config user.email "news-bot@users.noreply.github.com"
-          git add -A
-          git commit -q -m "news $(date -u +%Y-%m-%dT%H:%MZ)"
-          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git push -f origin data
+          if [ "${{ github.event.inputs.pool_review }}" = "true" ]; then
+            python pool_maintain.py --cache cache --out docs --token "$FINMIND_TOKEN" --force
+          else
+            python pool_maintain.py --cache cache --out docs --token "$FINMIND_TOKEN" --auto
+          fi
+          if [ "$(cat docs/pool_review_new.txt 2>/dev/null)" = "1" ]; then
+            gh issue create --title "股池半年檢查 $(date +%Y-%m)：請看建議新增／剔除" --body-file docs/pool_review.md || echo "issue 建立失敗（可忽略）"
+          fi
+      - name: Summary and notify
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          [ -f docs/alert.md ] && cat docs/alert.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(cat docs/alert_changed.txt 2>/dev/null)" = "1" ]; then
+            gh issue create --title "$(cat docs/alert_title.txt)" --body-file docs/alert.md || echo "issue 建立失敗（可忽略）"
+            python notify_mail.py || true
+            if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+              curl -s "https://api.telegram.org/bot$TG_TOKEN/sendMessage" -d chat_id="$TG_CHAT" --data-urlencode "text@docs/alert.md" > /dev/null || true
+            fi
+          fi
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A docs
+          # 只有出了新的月報才提交 cache（避免每週都把 18MB 資料庫寫進版本歷史）
+          if git status --porcelain docs/history | grep -q . || [ -f sync_changed.txt ]; then git add -A cache; fi
+          if git diff --cached --quiet; then echo "no changes"; else
+            git commit -m "weekly update $(date +%Y-%m-%d)"
+            # 執行期間你若剛好上傳過檔案，遠端會比較新：先把遠端的變更接上來再推，最多試 3 次
+            for i in 1 2 3; do
+              git pull --rebase -X theirs origin main && git push && break
+              echo "push 失敗，重試 $i"; sleep 5
+            done
+          fi
+      - name: Notify on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          FAIL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python notify_mail.py --fail || true
+          gh issue create --title "Actions 執行失敗（$(date +%F)）" --body "燈號與模擬倉位這次沒有更新。執行紀錄：$FAIL_RUN_URL" || true
