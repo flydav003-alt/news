@@ -312,7 +312,7 @@ div[role="radiogroup"][aria-label="快速篩選"] label:nth-of-type(3):has(input
 .sc-t:hover{color:var(--accent)!important}
 .sc-o{font-size:11.5px;color:var(--tx3);line-height:1.4;margin-top:1px}
 .sc-h{display:flex;align-items:center;gap:8px;margin-top:6px}
-.sc-bar{flex:1;height:7px;border-radius:4px;background:var(--soft);overflow:hidden}
+.sc-bar{flex:1;max-width:360px;height:7px;border-radius:4px;background:var(--soft);overflow:hidden}
 .sc-bar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--accent),var(--up))}
 .sc-n{font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:600;color:var(--tx2);white-space:nowrap}
 .sc-m{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:5px;font-size:11.5px;color:var(--tx3)}
@@ -327,7 +327,10 @@ div[role="radiogroup"][aria-label="快速篩選"] label:nth-of-type(3):has(input
 .sc-row{display:flex;gap:10px;align-items:flex-start;padding:9px 12px}
 .sc-m a.tk{text-decoration:none!important;color:var(--tx2)!important}
 .sc-m a.tk:hover{color:var(--accent)!important}
-@media(max-width:700px){.sc-ic{width:34px;height:34px;font-size:17px}.sc-bimg img{height:130px}}
+/* B站影片：16:9 縮圖在左（跟 B站自己的列表一致），標題＋數據在右 */
+.sc-vl{flex-shrink:0;line-height:0}
+.sc-vid{width:176px;height:99px;border-radius:8px;object-fit:cover;background:var(--soft);display:block}
+@media(max-width:700px){.sc-ic{width:34px;height:34px;font-size:17px}.sc-bimg img{height:130px}.sc-vid{width:96px;height:54px}}
 .sc-chip{display:inline-block;margin:0 6px 6px 0;padding:4px 11px;border-radius:14px;background:var(--warn-bg);color:var(--warn)!important;font-size:12.5px;font-weight:600;text-decoration:none!important}
 .sc-chip:hover{background:var(--accent);color:#fff!important}
 
@@ -1822,13 +1825,17 @@ def bili_cards(sc: dict, key: str, n=10) -> str:
             f'<span>👍 {_fmt_n(p.get("l"))}</span>' if p.get("l") else "",
             f'<span>💬 {_fmt_n(p.get("d"))} 彈幕</span>' if p.get("d") else "",
             f'<span>{esc(rel_epoch(p["p"]))}發布</span>' if p.get("p") else "") if x)
+        im = str(p.get("i") or "")
+        lead = (f'<a class="sc-vl" href="{esc(p["u"], quote=True)}" target="_blank" rel="noopener">'
+                f'<img class="sc-vid" src="{esc(im, quote=True)}" loading="lazy" referrerpolicy="no-referrer" alt="" '
+                f'onerror="this.parentNode.style.display=\'none\'"></a>') if im.startswith("http") else ""
         out += _sc_card(i, _s2t(p["t"]), p["u"], heat_html=heat, badges=bd, meta=meta,
-                        img=p.get("i", ""), medal=True)
+                        lead=lead, medal=True)
     return out
 
 
 def social_html(sc: dict) -> tuple:
-    """回傳 (左欄 html, 右欄 html)：左＝微博（大陸），右＝B站（綜合熱門＋排行榜）。手機上欄位會直向堆疊，微博在上、B站在下。"""
+    """回傳 (微博 html, B站 html)：畫面上單欄由上往下接在 PTT 後面（先微博、再 B站熱門、B站排行榜）。"""
     left = ('<div class="sec" data-sn="weibo">🇨🇳 微博熱搜（大陸）</div>'
             + (_stale_note(sc.get("weibo_at", "")) if sc.get("weibo_stale") and sc.get("weibo") else "")
             + weibo_cards(sc))
@@ -2354,11 +2361,8 @@ with tab_soc:
         _hot = social_hot_html(_sc)
         if _hot:
             st.markdown(_hot, unsafe_allow_html=True)
-        _c1, _c2 = st.columns(2)
-        with _c1:
-            st.markdown(_l, unsafe_allow_html=True)
-        with _c2:
-            st.markdown(_r, unsafe_allow_html=True)
+        st.markdown(_l, unsafe_allow_html=True)      # 單欄由上往下：PTT → 微博 → B站熱門 → B站排行榜
+        st.markdown(_r, unsafe_allow_html=True)
         st.markdown(_parts_html(_sc.get("parts")), unsafe_allow_html=True)
         st.caption("社群內容只代表網友討論熱度，不是消息來源，也不是買賣依據。")
 
